@@ -23,7 +23,7 @@ class SecureSettings(context: Context) {
     var appearance: String
         get() = prefs.getString("appearance", "System") ?: "System"
         set(value) { prefs.edit().putString("appearance", value).apply() }
-    fun model(provider: String) = prefs.getString("model_$provider", if (provider == "Gemini") "gemini-3.8-flash" else "gpt-5.4-mini")!!
+    fun model(provider: String) = prefs.getString("model_$provider", if (provider == "Gemini") LectureLanguages.geminiDefault else "gpt-5.4-mini")!!
     fun setModel(provider: String, model: String) { require(model.matches(Regex("[A-Za-z0-9._-]{1,100}"))); prefs.edit().putString("model_$provider", model).apply() }
     fun hasKey(provider: String) = prefs.contains("key_$provider")
     private fun encryptionKey(): SecretKey {

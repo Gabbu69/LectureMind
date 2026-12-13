@@ -13,11 +13,61 @@ data class StudyContent(val notes: List<StudySection>, val reviewer: List<StudyS
     fun reviewerText() = reviewer.joinToString("\n\n") { "## ${it.title}\n${it.body}\nSources: ${it.sources.joinToString(", ")}" }
 }
 object ContentCodec {
+    /** Ignore input echoes and reasoning steps. Only parse the model's final text. */
+    fun geminiText(response: JSONObject): String {
+        check(response.optString("status","completed") == "completed") {
+            "Gemini did not finish this request. Retry or choose another model."
+        }
+        (response.opt("output_text") as? String)?.takeIf { it.isNotBlank() }?.let { return it }
+        fun collect(value: Any?): String = when (value) {
+            is JSONArray -> (0 until value.length()).joinToString("") { collect(value.opt(it)) }
+            is JSONObject -> when (value.optString("type")) {
+                "text", "output_text" -> value.opt("text") as? String ?: ""
+                "user_input", "thought", "thinking", "reasoning" -> ""
+                else -> collect(value.opt("content"))
+            }
+            else -> ""
+        }
+        response.optJSONArray("steps")?.let { steps ->
+            for (i in steps.length() - 1 downTo 0) {
+                val step = steps.optJSONObject(i) ?: continue
+                if (step.optString("type") == "model_output") {
+                    collect(step).takeIf { it.isNotBlank() }?.let { return it }
+                }
+            }
+        }
+        return listOf("outputs", "output", "content").map { collect(response.opt(it)) }
+            .firstOrNull { it.isNotBlank() } ?: error("Gemini returned no readable content. Retry or change the model.")
+    }
+
     fun parseObject(text: String): JSONObject {
         require(text.length <= 1_000_000) { "AI output is too large. Try a shorter recording." }
         val trimmed = text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         return try { JSONObject(trimmed) } catch (_: Exception) { error("The provider returned an unreadable response. Retry to generate valid study content.") }
     }
+    /** Keep words even if the model estimates bad timing. Never invent a precise seek point. */
+    fun timedSpeech(raw: String, position: Int, offset: Long, duration: Long): List<Speech> {
+        val segments = parseObject(raw).getJSONArray("segments")
+        require(duration > 0 && segments.length() <= 1500)
+        var previous = 0L
+        var reliable = true
+        val parsed = (0 until segments.length()).mapNotNull { i ->
+            val item = segments.getJSONObject(i)
+            val text = (item.get("text") as String).trim()
+            require(text.length <= 12000)
+            if (text.isEmpty()) return@mapNotNull null
+            val from = item.optDouble("startSeconds")
+            val to = item.optDouble("endSeconds")
+            val start = (from * 1000).toLong()
+            val end = (to * 1000).toLong()
+            if (!from.isFinite() || !to.isFinite() || start !in previous until duration ||
+                end <= start || end > duration + 1000) reliable = false
+            previous = start
+            Speech("p${position}s$i", offset + start, offset + minOf(end,duration), text)
+        }
+        return if (reliable) parsed else parsed.map { it.copy(startMs = offset, endMs = offset + duration) }
+    }
+
     fun speech(text: String): List<Speech> {
         if (text.isBlank()) return emptyList()
         val array = JSONArray(text)

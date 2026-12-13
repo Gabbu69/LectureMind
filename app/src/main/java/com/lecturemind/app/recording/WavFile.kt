@@ -19,6 +19,27 @@ object WavFile {
         }.array()
     }
     fun create(file: File): RandomAccessFile { file.parentFile?.mkdirs(); return RandomAccessFile(file, "rw").apply { setLength(0); write(header(0)) } }
+    /** Prepare only the upload copy. Mono 16-bit little-endian PCM with our fixed header. */
+    fun speechUpload(file: File): ByteArray? {
+        require(file.length() in 46..(SEGMENT_BYTES + 44) && file.length() % 2 == 0L)
+        val bytes = file.readBytes()
+        val pcm = ByteBuffer.wrap(bytes, 44, bytes.size - 44).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        var peak = 0
+        var signal = 0
+        for (i in 0 until pcm.limit()) {
+            val level = kotlin.math.abs(pcm[i].toInt())
+            if (level > 60) signal++
+            peak = maxOf(peak, level)
+        }
+        if (signal <= pcm.limit() / 1000) return null
+        // Modest gain for distant speakers, bounded by the actual peak to avoid clipping.
+        val gain = (24000 / peak).coerceIn(1, 4)
+        if (gain > 1) {
+            for (i in 0 until pcm.limit()) pcm.put(i, (pcm[i] * gain).toShort())
+        }
+        return bytes
+    }
+
     fun repair(file: File): Long {
         if (!file.exists() || file.length() < 44) return 0
         val size = (file.length() - 44) / 2 * 2

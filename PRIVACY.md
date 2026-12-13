@@ -1,6 +1,6 @@
 # LectureMind privacy notice
 
-Effective 16 November 2026 · Version 1.0.0 early access
+Effective 13 December 2026 · Version 1.1.0 early access
 
 LectureMind records lectures only after you confirm you have permission and Android grants microphone access. Obtain permission from your instructor and other participants before recording.
 
@@ -12,7 +12,9 @@ LectureMind has no account system, ads, analytics or application server. It does
 
 ## Optional AI processing
 
-When you confirm **Send & generate**, the app sends lecture audio and/or transcripts and the information needed to generate study materials to Gemini or OpenAI, according to your selection. The provider receives your API credential to authorize the request. Internet access, model access, quota and provider charges may be required.
+Pasting text, correcting transcripts and building an offline reviewer run locally. Copy actions place text on the system clipboard. Other apps, keyboards and clipboard sync may have access to it.
+
+**Send & transcribe** sends pending audio sections, language and spelling hints and up to 240 characters of the preceding transcript for context to your selected provider. **Send & generate** also sends the title and transcript, including corrections or pasted text, to Gemini or OpenAI. The app reuses saved transcript sections. A temporary server failure can trigger one retry. [Google's free tier](https://aistudio.google.com/docs/pricing) may use submitted content to improve products. Avoid sending sensitive information. The provider receives your API credential to authorize the request. Internet access, model access, quota and provider charges may be required.
 
 The app requests `store=false` for Gemini Interactions and OpenAI Responses. This does not guarantee zero provider retention. Review the selected provider's current terms and data policies before sending sensitive content. Cancellation stops local work/network requests where possible; a request already received by a provider may still be processed or billed.
 

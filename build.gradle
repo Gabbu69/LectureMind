@@ -3,4 +3,11 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10' apply false
     id 'com.google.devtools.ksp' version '2.3.6' apply false
 }
-allprojects { layout.buildDirectory.set(file("${System.getenv('LECTUREMIND_OUTPUT_ROOT') ?: (System.getenv('LECTUREMIND_BUILD_ROOT') ?: 'G:/LectureMind-build') + '/outputs'}/${project.name}")) }
+// KSP resolves generated Java files relative to each module. Keep outputs on
+// the project drive when the SDK and signing folder live on another volume.
+def buildRoot = System.getenv('LECTUREMIND_BUILD_ROOT') ?: 'G:/LectureMind-build'
+def outputRoot = file(System.getenv('LECTUREMIND_OUTPUT_ROOT') ?: "${buildRoot}/outputs")
+if (outputRoot.toPath().root != rootDir.toPath().root) {
+    outputRoot = file('.build-fast/outputs')
+}
+allprojects { layout.buildDirectory.set(new File(outputRoot, project.name)) }

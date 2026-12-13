@@ -2,6 +2,21 @@
 
 A personal Android lecture recorder and AI study app. Record only with permission.
 
+## Building 1.1.0
+
+Set `LECTUREMIND_BUILD_ROOT` to the directory containing `jdk`, `sdk`, `tools/gradle-9.3.1`, `tmp` and your private signing folder. The release version is 1.1.0 (code 2). With the original signing identity, omit the extra Gradle property for an in-place update. For a separate key and library use the following commands.
+
+```powershell
+python tools/build.py testDebugUnitTest assembleRelease lintDebug -PsideBySide=true
+python tools/verify_release.py "$env:LECTUREMIND_BUILD_ROOT/outputs/app/outputs/apk/release/app-release.apk"
+```
+
+On a Windows checkout on a different drive from the toolchain, outputs go to `.build-fast/outputs` in the checkout so KSP can resolve relative paths. In that case use `python tools/verify_release.py` without a path.
+
+The separate package is `com.lecturemind.app.study`. Verification writes the APK and checksum to `releases` and inspection reports to `verification-1.1.0` under the external build root. The original package is `com.lecturemind.app`. Never uninstall the original to solve a signature mismatch.
+
+See the [README](../README.md) for the offline reviewer, transcription hints and free-tier setup.
+
 ## On your phone
 
 1. Open **LectureMind → Settings** and select **Gemini** or **OpenAI**.
@@ -27,7 +42,7 @@ Recordings and generated materials work offline. AI generation requires internet
 
 ## Build on Windows
 
-The source is in `G:\LectureMind`, and the external toolchain/delivery root defaults to `G:\LectureMind-build`. Override `LECTUREMIND_BUILD_ROOT` when needed. Tools, signing material, large fixtures and final deliverables stay on G:. The project-owned cache and compiled outputs are in `G:\LectureMind\.build-fast`. Both launchers set temporary directories on G:, including Java's `java.io.tmpdir`. The launcher stops if less than 1.1 GiB is free. The earlier 1.5 GiB temporary-cache cap applies only when explicitly using D:.
+The original workstation used `G:\LectureMind` and the external toolchain and delivery root defaults to `G:\LectureMind-build`. Override `LECTUREMIND_BUILD_ROOT` when needed. Tools, signing material, large fixtures and final deliverables stay on G:. The project-owned cache and compiled outputs are in `G:\LectureMind\.build-fast`. Both launchers set temporary directories on G:, including Java's `java.io.tmpdir`. The launcher stops if less than 1.1 GiB is free. The earlier 1.5 GiB temporary-cache cap applies only when explicitly using D:.
 
 - JDK 17, Gradle 9.3.1, Android Gradle Plugin 9.1.1.
 - Android SDK platform 36 and Build Tools 36.0.0, minimum API 26.

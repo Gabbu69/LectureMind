@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.work.WorkManager
+import androidx.room.withTransaction
 import com.lecturemind.app.*
 import com.lecturemind.app.ai.*
 import com.lecturemind.app.data.*
@@ -62,6 +63,7 @@ import java.util.*
         val recording by RecordingService.state.collectAsStateWithLifecycle()
         var nav by rememberSaveable { mutableIntStateOf(0) }
         var selected by rememberSaveable { mutableStateOf<String?>(null) }
+        var pasting by remember { mutableStateOf(false) }
         var showNew by remember { mutableStateOf(false) }
         var draftTitle by rememberSaveable { mutableStateOf("") }
         var draftSubject by rememberSaveable { mutableStateOf("") }
@@ -99,13 +101,27 @@ import java.util.*
             ) { insets ->
                 when(nav) {
                     2 -> SettingsScreen(app,appearance,{appearance=it})
-                    else -> LibraryScreen(lectures,nav==1,recording,Modifier.padding(insets),onOpen={selected=it},onRecord={if(recording.lectureId!=null)selected=recording.lectureId else {draftTitle="";draftSubject="";showNew=true}},onSettings={nav=2})
+                    else -> LibraryScreen(lectures,nav==1,recording,Modifier.padding(insets),onOpen={selected=it},onPaste={pasting=true},onRecord={if(recording.lectureId!=null)selected=recording.lectureId else {draftTitle="";draftSubject="";showNew=true}},onSettings={nav=2})
                 }
+            }
+        }
+        if (pasting) PasteDialog({ pasting = false }) { title, subject, text ->
+            pasting = false
+            scope.launch {
+                try {
+                    val lecture = Lecture(title = title, subject = subject, status = "text")
+                    app.database.withTransaction {
+                        dao.insert(lecture)
+                        dao.putAudio(AudioPart("${lecture.id}-text", lecture.id, 0, "", 0, finalized = true,
+                            transcript = ContentCodec.speechJson(StudyTools.pasted(text)), transcriptionProvider = "Pasted"))
+                    }
+                    selected = lecture.id
+                } catch (_: Exception) { error = "Could not save the text. Check device storage and try again." }
             }
         }
         if(showNew) {
             var consent by remember { mutableStateOf(false) }
-            AlertDialog(onDismissRequest={showNew=false},icon={Icon(Icons.Outlined.Mic,None)},title={Text("A little clarity starts here")},text={
+            AlertDialog(onDismissRequest={showNew=false},icon={Icon(Icons.Outlined.Mic,None)},title={Text("Record a lecture")},text={
                 Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                     Text("Save a lecture on your phone. Generate AI notes after class, whenever you're ready.")
                     OutlinedTextField(draftTitle,{draftTitle=it.take(120)},label={Text("Lecture title")},singleLine=true)
@@ -118,12 +134,12 @@ import java.util.*
                 else permission.launch(if(Build.VERSION.SDK_INT>=33) arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.POST_NOTIFICATIONS) else arrayOf(Manifest.permission.RECORD_AUDIO))
             }){Text("Start recording")}},dismissButton={TextButton(onClick={showNew=false}){Text("Cancel")}})
         }
-        error?.let { AlertDialog(onDismissRequest={error=null},title={Text("Recording needs attention")},text={Text(it)},confirmButton={TextButton(onClick={error=null}){Text("Got it")}}) }
+        error?.let { AlertDialog(onDismissRequest={error=null},title={Text("Lecture needs attention")},text={Text(it)},confirmButton={TextButton(onClick={error=null}){Text("Got it")}}) }
     }
 }
 private val None: String? = null
 
-@Composable private fun LibraryScreen(lectures: List<Lecture>,study: Boolean,recording: RecordingState,modifier: Modifier,onOpen:(String)->Unit,onRecord:()->Unit,onSettings:()->Unit) {
+@Composable private fun LibraryScreen(lectures: List<Lecture>,study: Boolean,recording: RecordingState,modifier: Modifier,onOpen:(String)->Unit,onPaste:()->Unit,onRecord:()->Unit,onSettings:()->Unit) {
     var search by rememberSaveable { mutableStateOf("") }
     var subject by rememberSaveable { mutableStateOf("All") }
     val subjects=listOf("All")+lectures.map { it.subject }.distinct().sorted()
@@ -140,25 +156,31 @@ private val None: String? = null
         }
         item {
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Text(if(study) "Make it stick." else "Listen now.\nUnderstand more.",style=MaterialTheme.typography.headlineLarge)
-                Text(if(study) "Your notes, reviewers and practice questions, all in one place." else "Turn your lectures into knowledge you can keep.",color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if(study) "Study sessions" else "Lecture library",style=MaterialTheme.typography.headlineLarge)
+                Text(if(study) "Your notes, reviewers and practice questions, all in one place." else "Record a class or paste your notes to start a reviewer.",color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         if(!study) item {
             Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer),shape=RoundedCornerShape(24.dp)) {
                 Column(Modifier.padding(22.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) { Text(if(recording.lectureId!=null) "Your lecture is ${if(recording.paused) "paused" else "recording"}" else "Ready for your next lecture?",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(6.dp));Text(if(recording.lectureId!=null) "${formatTime(recording.durationMs)} · Audio stays on your phone" else "Record offline. Add AI when you're ready.",style=MaterialTheme.typography.bodyMedium) }
+                        Column(Modifier.weight(1f)) { Text(if(recording.lectureId!=null) "Your lecture is ${if(recording.paused) "paused" else "recording"}" else "Capture a lecture",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(6.dp));Text(if(recording.lectureId!=null) "${formatTime(recording.durationMs)} · Audio stays on your phone" else "Audio stays on this phone.",style=MaterialTheme.typography.bodyMedium) }
                         Icon(Icons.Outlined.Mic,null,Modifier.padding(start=12.dp).size(36.dp),tint=MaterialTheme.colorScheme.primary)
                     }
                     Button(onClick=onRecord,Modifier.fillMaxWidth().heightIn(min=52.dp),shape=RoundedCornerShape(16.dp)) { Icon(if(recording.lectureId!=null) Icons.Outlined.GraphicEq else Icons.Outlined.Add,null);Spacer(Modifier.width(8.dp));Text(if(recording.lectureId!=null) "Return to recording" else "Record a lecture") }
+                    OutlinedButton(onClick = onPaste, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(16.dp)) {
+                        Icon(Icons.Outlined.Description, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Paste lecture text")
+                    }
                 }
             }
         }
         item {
             val count=if(study) lectures.count { it.notes.isNotBlank() } else lectures.size
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-                Text(if(study) "Your study space" else "Your library",style=MaterialTheme.typography.titleLarge)
+                Text(if(study) "Your study space" else "Recent lectures",style=MaterialTheme.typography.titleLarge)
                 Text("$count ${if(count==1) "lecture" else "lectures"}",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -169,8 +191,8 @@ private val None: String? = null
         if(filtered.isEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(vertical=28.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.size(76.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer),contentAlignment=Alignment.Center) { Icon(if(study) Icons.Outlined.AutoStories else Icons.Outlined.Headphones,null,Modifier.size(32.dp),tint=MaterialTheme.colorScheme.primary) }
-                Text(if(search.isNotBlank()) "No matching lectures" else if(study) "Your next study session starts here" else "A fresh page for your ideas",style=MaterialTheme.typography.titleMedium)
-                Text(if(search.isNotBlank()) "Try a different title, subject or keyword." else if(study) "Open a saved lecture and generate notes to create your first study set." else "Record your first lecture, bookmark the important parts, and make it yours.",Modifier.widthIn(max=300.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if(search.isNotBlank()) "No matching lectures" else if(study) "Your next study session starts here" else "No lectures yet",style=MaterialTheme.typography.titleMedium)
+                Text(if(search.isNotBlank()) "Try a different title, subject or keyword." else if(study) "Open a saved lecture and generate notes to create your first study set." else "Pasted text works with the offline reviewer. Audio transcription needs an AI key.",Modifier.widthIn(max=300.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         items(filtered,key={it.id}) { lecture -> LectureCard(lecture,{onOpen(lecture.id)}) }
@@ -184,13 +206,13 @@ private val None: String? = null
     Card(onClick=onClick,colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant),shape=RoundedCornerShape(20.dp)) {
         Row(Modifier.fillMaxWidth().padding(18.dp),horizontalArrangement=Arrangement.spacedBy(14.dp),verticalAlignment=Alignment.CenterVertically) {
             Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center) { Icon(if(lecture.notes.isNotBlank()) Icons.Outlined.AutoStories else Icons.Outlined.GraphicEq,null,tint=MaterialTheme.colorScheme.primary) }
-            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) { Text(lecture.title,style=MaterialTheme.typography.titleMedium,maxLines=2,overflow=TextOverflow.Ellipsis);Text("${lecture.subject} · ${formatTime(lecture.durationMs)}",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant);Text("${dateLabel(lecture.created)} · ${statusLabel(lecture.status)}",style=MaterialTheme.typography.labelSmall,color=if(lecture.status=="error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) { Text(lecture.title,style=MaterialTheme.typography.titleMedium,maxLines=2,overflow=TextOverflow.Ellipsis);Text("${lecture.subject} · ${if (lecture.durationMs == 0L && lecture.status !in listOf("recording","paused")) "Text" else formatTime(lecture.durationMs)}",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant);Text("${dateLabel(lecture.created)} · ${statusLabel(lecture.status)}",style=MaterialTheme.typography.labelSmall,color=if(lecture.status=="error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
             Icon(Icons.Outlined.ChevronRight,null,tint=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 private fun dateLabel(date: Long)=SimpleDateFormat("MMM d, yyyy",Locale.getDefault()).format(Date(date))
-private fun statusLabel(status: String)=when(status){"ready"->"Ready to study";"processing","queued"->"Preparing study materials";"recording"->"Recording";"paused"->"Paused";"error"->"Needs attention";else->"Audio saved"}
+private fun statusLabel(status: String)=when(status){"text"->"Text saved";"ready"->"Ready to study";"processing","queued"->"Preparing study materials";"recording"->"Recording";"paused"->"Paused";"error"->"Needs attention";else->"Audio saved"}
 
 @Composable private fun LectureScreen(app: LectureMindApp,id: String,onBack:()->Unit,onSettings:()->Unit) {
     val dao=app.database.dao();val scope=rememberCoroutineScope()
@@ -199,50 +221,141 @@ private fun statusLabel(status: String)=when(status){"ready"->"Ready to study";"
     val bookmarks by remember(id) { dao.observeBookmarks(id) }.collectAsStateWithLifecycle(emptyList())
     val attempts by remember(id) { dao.observeAttempts(id) }.collectAsStateWithLifecycle(emptyList())
     val recording by RecordingService.state.collectAsStateWithLifecycle()
-    var tab by rememberSaveable(id) { mutableIntStateOf(1) }
+    var tab by rememberSaveable(id) { mutableIntStateOf(-1) }
+    var offline by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
     var generate by remember { mutableStateOf(false) };var delete by remember { mutableStateOf(false) };var rename by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var seek by remember { mutableStateOf<Long?>(null) }
     val current=lecture
     if(current==null) { Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) { CircularProgressIndicator() };return }
+    val appContext = LocalContext.current
     val active=recording.lectureId==id
     val busy=current.status in listOf("queued","processing")
     val speeches=remember(parts) { parts.flatMap { runCatching { ContentCodec.speech(it.transcript) }.getOrDefault(emptyList()) } }
+    val audio = remember(speeches) { speeches.filter { it.endMs > 0 }.associate { it.id to it.startMs } }
+    val playable = parts.filter { it.durationMs > 0 && it.finalized }
+    val player = if (!active && playable.isNotEmpty()) rememberPlayer(playable,seek,{seek=null}) else null
+    val topics = remember(current.notes) { StudyTools.topics(current.notes) }
+    val selectedTab = if (tab >= 0) tab else if (current.notes.isBlank()) 0 else 1
     Scaffold(topBar={TopAppBar(title={Text("Lecture workspace",style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)},navigationIcon={IconButton(onClick=onBack){Icon(Icons.AutoMirrored.Outlined.ArrowBack,"Back to library")}},actions={
         if(!active && !busy) { IconButton(onClick={rename=true}){Icon(Icons.Outlined.Edit,"Rename lecture")};IconButton(onClick={delete=true}){Icon(Icons.Outlined.DeleteOutline,"Delete lecture")} }
     })}) { insets ->
         LazyColumn(Modifier.fillMaxSize().padding(insets),contentPadding=PaddingValues(start=22.dp,end=22.dp,top=10.dp,bottom=36.dp),verticalArrangement=Arrangement.spacedBy(18.dp)) {
             item { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) { Text(current.subject.uppercase(),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary);Text(current.title,style=MaterialTheme.typography.headlineMedium);Text("${dateLabel(current.created)} · ${statusLabel(current.status)}",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant) } }
             if(active) item { RecorderPanel(recording,onPause={RecordingService.command(app,RecordingService.PAUSE)},onMark={RecordingService.command(app,RecordingService.MARK)},onStop={RecordingService.command(app,RecordingService.STOP)}) }
-            else if(parts.any { it.durationMs>0 && it.finalized }) item { PlayerPanel(parts.filter { it.durationMs>0 && it.finalized },seek,{seek=null}) }
+            else if(player != null) item { PlayerPanel(playable,player) }
             if(bookmarks.isNotEmpty()) item {
                 Text("Important moments",style=MaterialTheme.typography.titleMedium)
                 Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) { bookmarks.forEach { b -> AssistChip(enabled=!active,onClick={seek=b.positionMs},label={Text(formatTime(b.positionMs))},leadingIcon={Icon(Icons.Outlined.BookmarkBorder,null,Modifier.size(18.dp))}) } }
             }
-            if(current.message.isNotBlank()) item { InfoCard(current.message,if(current.status=="error") Icons.Outlined.Info else Icons.Outlined.CheckCircle) }
+            if(!busy && current.message.isNotBlank()) item { InfoCard(current.message,if(current.status=="error") Icons.Outlined.Info else Icons.Outlined.CheckCircle) }
             if(!active) item {
                 if(busy) Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer)) {
-                    Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) { Text(if(current.status=="queued") "Waiting for internet…" else "Turning your lecture into a study set",style=MaterialTheme.typography.titleMedium);LinearProgressIndicator(Modifier.fillMaxWidth());Text(current.message.ifBlank { "Completed transcript sections are saved as we go." },style=MaterialTheme.typography.bodyMedium);TextButton(onClick={scope.launch { withContext(Dispatchers.IO) { WorkManager.getInstance(app).cancelUniqueWork("lecture-$id").result.get();dao.status(id,if(current.notes.isBlank()) "saved" else "ready","AI processing cancelled. Completed transcript sections have been kept.") } }}){Text("Cancel processing")} }
-                } else Button(onClick={generate=true},Modifier.fillMaxWidth().heightIn(min=52.dp),shape=RoundedCornerShape(16.dp),enabled=current.durationMs>0) { Icon(Icons.Outlined.AutoAwesome,null);Spacer(Modifier.width(8.dp));Text(if(current.notes.isBlank()) "Generate study materials" else "Regenerate study materials") }
+                    Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) { Text(if(current.status=="queued") "Waiting for internet…" else "Processing your lecture",style=MaterialTheme.typography.titleMedium);LinearProgressIndicator(Modifier.fillMaxWidth());Text(current.message.ifBlank { "Completed transcript sections are saved as we go." },style=MaterialTheme.typography.bodyMedium);TextButton(onClick={scope.launch { withContext(Dispatchers.IO) { WorkManager.getInstance(app).cancelUniqueWork("lecture-$id").result.get();dao.status(id,if(current.notes.isBlank()) "saved" else "ready","AI processing cancelled. Completed transcript sections have been kept.") } }}){Text("Cancel processing")} }
+                } else Button(onClick={generate=true},Modifier.fillMaxWidth().heightIn(min=52.dp),shape=RoundedCornerShape(16.dp),enabled=playable.isNotEmpty() || speeches.isNotEmpty()) { Icon(Icons.Outlined.AutoAwesome,null);Spacer(Modifier.width(8.dp));Text(if(current.notes.isBlank()) "Generate study materials" else "Regenerate study materials") }
+            }
+            if (!active && !busy && speeches.isNotEmpty()) item {
+                OutlinedButton(onClick = { offline = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Icon(Icons.Outlined.School, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Offline reviewer · No key")
+                }
             }
             item {
-                PrimaryScrollableTabRow(selectedTabIndex=tab,edgePadding=0.dp,containerColor=Color.Transparent) { listOf("Transcript","Notes","Reviewer","Quiz").forEachIndexed { i,label -> Tab(selected=tab==i,onClick={tab=i},text={Text(label)}) } }
+                val tabs = listOf(0 to "Transcript", 4 to "Topics", 1 to "Notes", 2 to "Reviewer", 3 to "Quiz")
+                PrimaryScrollableTabRow(selectedTabIndex = tabs.indexOfFirst { it.first == selectedTab },
+                    edgePadding = 0.dp, minTabWidth = 52.dp, containerColor = Color.Transparent) {
+                    tabs.forEach { (index, label) ->
+                        Tab(selected = selectedTab == index, onClick = { tab = index },
+                            modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text(label, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
             }
-            when(tab) {
+            when(selectedTab) {
                 0 -> {
                     if(speeches.isEmpty()) item { EmptyPanel(Icons.Outlined.Subtitles,"Your lecture, in words","Save your recording and generate study materials to see the original transcript here.") }
-                    else { item { Text("Original AI transcript · Tap a timestamp to listen. OpenAI links to the start of each recording section. Check unclear words against the audio.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) };items(speeches,key={it.id}) { speech -> Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)) { Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) { TextButton(onClick={seek=speech.startMs},contentPadding=PaddingValues(0.dp)){Icon(Icons.Outlined.PlayCircle,null,Modifier.size(18.dp));Spacer(Modifier.width(6.dp));Text("${formatTime(speech.startMs)} · ${speech.id}")};SelectionContainerCompat(speech.text) } } } }
+                    else {
+                        val matches = speeches.filter { it.text.contains(query.trim(), true) }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (audio.isNotEmpty()) Text("Tap a time to listen. Approximate times can point to the start of a recording section.", style = MaterialTheme.typography.bodySmall)
+                                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+                                    label = { Text("Search transcript") }, leadingIcon = { Icon(Icons.Outlined.Search, null) })
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CopyText("Copy all", speeches.joinToString("\n\n") { it.text })
+                                    if (audio.isNotEmpty()) CopyText("With times", speeches.joinToString("\n") { "[${formatTime(it.startMs)}] ${it.text}" })
+                                    Spacer(Modifier.weight(1f))
+                                    IconButton(onClick = {
+                                        runCatching { Exports.share(appContext, current.title, speeches.joinToString("\n\n") { it.text }, false, id) }
+                                            .onFailure { error = "Could not share transcript." }
+                                    }) { Icon(Icons.Outlined.IosShare, "Share transcript") }
+                                }
+                                if (matches.isEmpty()) Text("No matching sections")
+                            }
+                        }
+                        items(matches, key = { it.id }) { speech ->
+                            SpeechBlock(speech, busy, { seek = it }) { replacement ->
+                                scope.launch {
+                                    try {
+                                        app.database.withTransaction {
+                                            val fresh = checkNotNull(dao.lecture(id))
+                                            check(fresh.status !in listOf("queued","processing"))
+                                            val part = dao.audio(id).first { speech.id.startsWith("p${it.position}s") }
+                                            val lines = ContentCodec.speech(part.transcript)
+                                            check(speech in lines)
+                                            val updated = lines.map { if (it == speech) it.copy(text = replacement) else it }
+                                            dao.putAudio(part.copy(transcript = ContentCodec.speechJson(updated)))
+                                            dao.notes(id, fresh.notes)
+                                            dao.status(id, if (fresh.notes.isBlank()) (if (audio.isEmpty()) "text" else "saved") else "ready",
+                                                if (fresh.notes.isBlank()) "Correction saved." else "Transcript changed. Rebuild your study set to use the correction.")
+                                        }
+                                    } catch (_: Exception) { error = "Could not save this correction. Reopen the section and try again." }
+                                }
+                            }
+                        }
+                    }
                 }
-                1 -> item { NotesPanel(current,app,false,{source->speeches.firstOrNull { it.id==source }?.let { seek=it.startMs }},onError={error=it}) }
-                2 -> item { NotesPanel(current,app,true,{source->speeches.firstOrNull { it.id==source }?.let { seek=it.startMs }},onError={error=it}) }
-                3 -> item { QuizPanel(current,attempts,app,{source->speeches.firstOrNull { it.id==source }?.let { seek=it.startMs }}) }
+                1 -> item { NotesPanel(current, app, false, audio, { seek = it }, { error = it }) }
+                2 -> item { NotesPanel(current, app, true, audio, { seek = it }, { error = it }) }
+                3 -> item { QuizPanel(current, attempts, app, audio, { seek = it }) }
+                4 -> {
+                    if (topics.isEmpty()) item { EmptyPanel(Icons.Outlined.Description, "Topics", "Generate notes or use offline review to build a topic list.") }
+                    else {
+                        item {
+                            Text("${topics.size} topics", style = MaterialTheme.typography.titleLarge)
+                            CopyText("Copy topic list", topics.mapIndexed { i, t -> "${i+1}. ${t.title}" }.joinToString("\n"))
+                        }
+                        items(topics.size) { index -> StudyCard(index, topics[index], false, audio) { seek = it } }
+                    }
+                }
             }
         }
     }
-    if(generate) GenerateDialog(app,current,parts,onSettings={generate=false;onSettings()},onDismiss={generate=false},onConfirm={provider,model,language,count->
+    if (offline) AlertDialog(onDismissRequest = { offline = false }, title = { Text("Review on this phone") },
+        text = { Text("Pick key sentences from the saved text and make recall cards. Longer texts also get a gap-fill quiz. Nothing is uploaded." +
+            if (current.notes.isNotBlank()) "\n\nThis replaces the current notes, reviewer and quiz. Copy important edits first." else "") },
+        confirmButton = { Button(onClick = {
+            offline = false
+            scope.launch {
+                try {
+                    val set = withContext(Dispatchers.Default) { StudyTools.offline(speeches) }
+                    app.database.withTransaction {
+                        val fresh = checkNotNull(dao.lecture(id))
+                        check(fresh.contentRevision == current.contentRevision && fresh.status !in listOf("queued","processing"))
+                        dao.materials(id, set.notesText(), set.reviewerText(), ContentCodec.quizJson(set.questions), "Offline", "Original wording")
+                    }
+                    tab = 2
+                } catch (e: Exception) { error = if (e is IllegalArgumentException) e.message else "Could not build review. Try again." }
+            }
+        }) { Text("Build reviewer") } }, dismissButton = { TextButton(onClick = { offline = false }) { Text("Cancel") } })
+    if(generate) GenerateDialog(app,current,parts,onSettings={generate=false;onSettings()},onDismiss={generate=false},onConfirm={provider,model,language,count,spoken,vocabulary,only->
         generate=false
+        tab = if (only) 0 else 1
         scope.launch {
-            try { withContext(Dispatchers.IO) { dao.status(id,"queued","Waiting to begin. Completed transcripts will be reused.") };StudyWorker.enqueue(app,id,provider,model,language,count) }
+            try { withContext(Dispatchers.IO) { dao.status(id,"queued","Waiting to begin. Completed transcripts will be reused.") };StudyWorker.enqueue(app,id,provider,model,language,count,spoken,vocabulary,only) }
             catch(_: Exception) { withContext(Dispatchers.IO){dao.status(id,"error","Unable to schedule AI processing. Try again.")} }
         }
     })
@@ -283,17 +396,29 @@ private fun statusLabel(status: String)=when(status){"ready"->"Ready to study";"
     }
 }
 
-@Composable private fun PlayerPanel(parts: List<AudioPart>,seek: Long?,onSeekConsumed:()->Unit) {
+@Composable private fun rememberPlayer(parts: List<AudioPart>,seek: Long?,onSeekConsumed:()->Unit): ExoPlayer {
     val context=LocalContext.current
     val player=remember(parts.map { it.path }) { ExoPlayer.Builder(context).build().apply { setAudioAttributes(androidx.media3.common.AudioAttributes.Builder().setUsage(androidx.media3.common.C.USAGE_MEDIA).setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_SPEECH).build(),true);setMediaItems(parts.map { MediaItem.fromUri(android.net.Uri.fromFile(File(it.path))) });prepare() } }
+    DisposableEffect(player) { onDispose { player.release() } }
+    LaunchedEffect(seek,player) {
+        if(seek!=null) {
+            val (index,offset)=WavFile.position(parts.map { it.durationMs },seek)
+            player.seekTo(index,offset)
+            player.play()
+            onSeekConsumed()
+        }
+    }
+    return player
+}
+
+@Composable private fun PlayerPanel(parts: List<AudioPart>, player: ExoPlayer) {
     var playing by remember { mutableStateOf(false) };var position by remember { mutableLongStateOf(0) };var playerError by remember { mutableStateOf<String?>(null) }
     val duration=parts.sumOf { it.durationMs }
     DisposableEffect(player) {
         val listener=object: androidx.media3.common.Player.Listener { override fun onPlayerError(error: androidx.media3.common.PlaybackException) { playerError="This audio could not be played. The saved file has been kept." } }
-        player.addListener(listener);onDispose { player.removeListener(listener);player.release() }
+        player.addListener(listener);onDispose { player.removeListener(listener) }
     }
     LaunchedEffect(player) { while(true) { playing=player.isPlaying;position=parts.take(player.currentMediaItemIndex.coerceAtLeast(0)).sumOf { it.durationMs }+player.currentPosition.coerceAtLeast(0);delay(250) } }
-    LaunchedEffect(seek,player) { if(seek!=null) { val (index,offset)=WavFile.position(parts.map { it.durationMs },seek);player.seekTo(index,offset);player.play();onSeekConsumed() } }
     Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant),shape=RoundedCornerShape(20.dp)) {
         Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -308,22 +433,27 @@ private fun statusLabel(status: String)=when(status){"ready"->"Ready to study";"
     }
 }
 
-@Composable private fun NotesPanel(lecture: Lecture,app: LectureMindApp,reviewer: Boolean,onSource:(String)->Unit,onError:(String)->Unit) {
+@Composable private fun NotesPanel(lecture: Lecture,app: LectureMindApp,reviewer: Boolean,audio: Map<String,Long>,onSource:(Long)->Unit,onError:(String)->Unit) {
     val text=if(reviewer) lecture.reviewer else lecture.notes
     var edit by remember { mutableStateOf(false) };var export by remember { mutableStateOf(false) }
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     if(text.isBlank()) { EmptyPanel(if(reviewer) Icons.Outlined.AutoStories else Icons.Outlined.Description,if(reviewer)"Build your understanding" else "From spoken ideas to clear notes",if(reviewer)"Your reviewer will collect the lecture's main ideas, definitions and questions for self-review." else "Generate a study set after recording. Your notes will be organized, source-linked, and editable.");return }
     Column(verticalArrangement=Arrangement.spacedBy(16.dp)) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-            Text(if(reviewer)"Your reviewer" else "Your notes",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
-            Row { if(!reviewer) IconButton(onClick={edit=true}){Icon(Icons.Outlined.Edit,"Edit notes")};IconButton(onClick={export=true}){Icon(Icons.Outlined.IosShare,"Share ${if(reviewer) "reviewer" else "notes"}")} }
+            Text(if(reviewer)"Your reviewer" else "Your notes",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+            Row { CopyText("Copy",remember(text) { StudyTools.plainText(text) }); if(!reviewer) IconButton(onClick={edit=true}){Icon(Icons.Outlined.Edit,"Edit notes")};IconButton(onClick={export=true}){Icon(Icons.Outlined.IosShare,"Share ${if(reviewer) "reviewer" else "notes"}")} }
         }
-        Text("${lecture.generatedProvider} · ${lecture.generatedLanguage} · Check important facts against the recording.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow),shape=RoundedCornerShape(20.dp)) {
+        Text("${lecture.generatedProvider} · ${lecture.generatedLanguage} · Check details against your source.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if (reviewer) {
+            Text("Try to answer first. Tap a card to check your answer.",style = MaterialTheme.typography.bodyMedium)
+            remember(text) { StudyTools.topics(text) }.forEachIndexed { i, section ->
+                StudyCard(i, section, true, audio, onSource)
+            }
+        } else Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow),shape=RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 text.lines().forEach { line ->
                     when {
-                        line.startsWith("Sources:") -> Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) { line.removePrefix("Sources:").split(",").map{it.trim()}.filter{it.isNotBlank()}.forEach { source->AssistChip(onClick={onSource(source)},label={Text(source)},leadingIcon={Icon(Icons.Outlined.Headphones,null,Modifier.size(16.dp))}) } }
+                        line.startsWith("Sources:") -> Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) { line.removePrefix("Sources:").split(",").map{it.trim()}.mapNotNull { audio[it] }.distinct().forEach { time->AssistChip(onClick={onSource(time)},label={Text(formatTime(time))},leadingIcon={Icon(Icons.Outlined.Headphones,null,Modifier.size(16.dp))}) } }
                         line.startsWith("## ") -> Text(line.removePrefix("## "),style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.primary,modifier=Modifier.padding(top=8.dp))
                         line.isNotBlank() -> SelectionContainerCompat(line)
                     }
@@ -339,13 +469,13 @@ private fun statusLabel(status: String)=when(status){"ready"->"Ready to study";"
 }
 @Composable private fun SelectionContainerCompat(text: String) { androidx.compose.foundation.text.selection.SelectionContainer { Text(text,style=MaterialTheme.typography.bodyLarge) } }
 
-@Composable private fun QuizPanel(lecture: Lecture,attempts: List<Attempt>,app: LectureMindApp,onSource:(String)->Unit) {
+@Composable private fun QuizPanel(lecture: Lecture,attempts: List<Attempt>,app: LectureMindApp,audio: Map<String,Long>,onSource:(Long)->Unit) {
     val questions=remember(lecture.quiz){runCatching{ContentCodec.quiz(lecture.quiz)}.getOrDefault(emptyList())}
     var started by rememberSaveable(lecture.quiz){mutableStateOf(false)}
     var answers by rememberSaveable(lecture.quiz){mutableStateOf(List(questions.size){-1})}
     var submitted by rememberSaveable(lecture.quiz){mutableStateOf(false)}
     var saving by remember{mutableStateOf(false)};val scope=rememberCoroutineScope()
-    if(questions.isEmpty()) { EmptyPanel(Icons.Outlined.Quiz,"Practice with a purpose","Generate study materials to get practice questions based on your lecture, with explanations and audio references.");return }
+    if(questions.isEmpty()) { EmptyPanel(Icons.Outlined.Quiz,"Practice quiz",if (lecture.generatedProvider == "Offline") "For more quiz options, add several sentences with distinct terms or use AI." else "Generate study materials to get practice questions based on your lecture, with explanations and audio references.");return }
     Column(verticalArrangement=Arrangement.spacedBy(18.dp)) {
         if(!started) {
             Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer),shape=RoundedCornerShape(22.dp)) { Column(Modifier.padding(22.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) { Icon(Icons.Outlined.School,null,Modifier.size(34.dp),tint=MaterialTheme.colorScheme.primary);Text("Put your understanding to the test",style=MaterialTheme.typography.titleLarge);Text("${questions.size} questions · Answers and explanations appear after you submit.");Button(onClick={started=true;submitted=false;answers=List(questions.size){-1}},Modifier.fillMaxWidth().heightIn(min=50.dp)){Text("Start practice quiz")} } }
@@ -359,7 +489,7 @@ private fun statusLabel(status: String)=when(status){"ready"->"Ready to study";"
                         q.options.forEachIndexed { optionIndex,option ->
                             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if(submitted && optionIndex==q.answer)MaterialTheme.colorScheme.primaryContainer else Color.Transparent).clickable(enabled=!submitted){answers=answers.toMutableList().also{it[index]=optionIndex}}.padding(vertical=2.dp),verticalAlignment=Alignment.CenterVertically) { RadioButton(selected=answers[index]==optionIndex,onClick=if(submitted)null else {{answers=answers.toMutableList().also{it[index]=optionIndex}}});Text(option,Modifier.weight(1f).padding(end=10.dp)) }
                         }
-                        if(submitted) { HorizontalDivider();Text(if(answers[index]==q.answer)"Correct" else "Correct answer: ${q.options[q.answer]}",color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.SemiBold);Text(q.explanation);Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){q.sources.forEach{source->AssistChip(onClick={onSource(source)},label={Text("Listen · $source")})}} }
+                        if(submitted) { HorizontalDivider();Text(if(answers[index]==q.answer)"Correct" else "Correct answer: ${q.options[q.answer]}",color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.SemiBold);Text(q.explanation);Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){q.sources.mapNotNull { audio[it] }.distinct().forEach{time->AssistChip(onClick={onSource(time)},label={Text("Listen · ${formatTime(time)}")})}} }
                     }
                 }
             }
@@ -370,23 +500,73 @@ private fun statusLabel(status: String)=when(status){"ready"->"Ready to study";"
     }
 }
 
-@Composable private fun GenerateDialog(app: LectureMindApp,lecture: Lecture,parts: List<AudioPart>,onSettings:()->Unit,onDismiss:()->Unit,onConfirm:(String,String,String,Int)->Unit) {
-    val provider=remember{app.settings.provider};val model=remember{app.settings.model(provider)};val language=remember{app.settings.language}
-    val hasKey=remember{app.settings.hasKey(provider)}
-    var count by remember{mutableIntStateOf(10)}
-    val uncached=parts.filter{it.transcript.isBlank() && it.durationMs>0}
-    AlertDialog(onDismissRequest=onDismiss,icon={Icon(Icons.Outlined.AutoAwesome,null)},title={Text(if(hasKey)"Create your study set" else "Connect your AI first")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-        Text("$provider · $model",fontWeight=FontWeight.SemiBold)
-        if(!hasKey) Text("Add your own $provider API key in Settings. It is encrypted on this phone and never bundled into the app.") else {
-            Text(if(uncached.isEmpty())"Your saved transcript will be sent to $provider. No audio needs to be uploaded again." else "${uncached.size} audio ${if(uncached.size==1) "section" else "sections"} (${formatTime(uncached.sumOf{it.durationMs})}) will be sent to $provider for transcription. The transcript is then used for study materials.")
-            Text("Output: $language · Original lecture languages are preserved.",style=MaterialTheme.typography.bodyMedium)
-            Text("Practice questions",style=MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf(10,20,30).forEach{n->FilterChip(selected=count==n,onClick={count=n},label={Text("$n")})}}
-            Text("Provider usage may cost money and is subject to your account's quota. You can cancel processing; requests already sent may still be billed.",style=MaterialTheme.typography.bodySmall)
-            if(lecture.notes.isNotBlank()) Text("Regenerating replaces your notes, reviewer and quiz. Export edited notes first if you want to keep a copy.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodyMedium)
-            Text("AI can misunderstand speech. Use the audio references to check important details.",style=MaterialTheme.typography.bodySmall)
+@Composable private fun GenerateDialog(
+    app: LectureMindApp, lecture: Lecture, parts: List<AudioPart>,
+    onSettings: () -> Unit, onDismiss: () -> Unit,
+    onConfirm: (String,String,String,Int,String,String,Boolean) -> Unit
+) {
+    val provider = remember { app.settings.provider }
+    val model = remember { app.settings.model(provider) }
+    val hasKey = remember { app.settings.hasKey(provider) }
+    var language by remember { mutableStateOf(app.settings.language) }
+    var spoken by remember { mutableStateOf(LectureLanguages.automatic) }
+    var vocabulary by remember { mutableStateOf("") }
+    var only by remember { mutableStateOf(false) }
+    var count by remember { mutableIntStateOf(10) }
+    val noWords = parts.all { it.transcript.isBlank() || it.transcript == "[]" }
+    val pending = parts.filter { it.finalized && (it.transcript.isBlank() || noWords) && it.durationMs > 0 }
+    AlertDialog(onDismissRequest = onDismiss, title = {
+        Text(if (hasKey) "Prepare lecture" else "Connect your AI")
+    }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("$provider · $model", fontWeight = FontWeight.SemiBold)
+            if (!hasKey) {
+                Text("Save your own API key in Settings. Gemini offers a limited free tier. To study without a key, paste lecture text and choose Offline reviewer.")
+            } else {
+                if (pending.isNotEmpty()) {
+                    if (noWords && pending.any { it.transcript == "[]" }) Text("No words were saved. This will retry the audio.")
+                    Text("Send ${pending.size} audio section(s) · ${formatTime(pending.sumOf { it.durationMs })}, language hints and a short excerpt of the previous section to $provider.")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(only, { only = it })
+                        Text("Transcribe only")
+                    }
+                    LanguageMenu("Main spoken language", spoken, listOf(LectureLanguages.automatic) + LectureLanguages.outputOptions) { spoken = it }
+                    OutlinedTextField(vocabulary, { vocabulary = it.take(300) }, label = { Text("Spelling hints (optional)") },
+                        supportingText = { Text("Names, places and technical terms. Mixed speech stays in the original language.") })
+                } else Text("Reuse the saved text and corrections. No audio upload.")
+                if (!only) {
+                    Text("Send the title and transcript to $provider for notes, topics, a reviewer and practice questions.")
+                    LanguageMenu("Study language", language, LectureLanguages.outputOptions) { language = it }
+                    Text("Up to this many questions", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(10,20,30).forEach { n -> FilterChip(selected = count == n, onClick = { count = n }, label = { Text("$n") }) }
+                    }
+                    if (lecture.notes.isNotBlank()) Text("This replaces your notes, reviewer and quiz. Copy any edits first.", color = MaterialTheme.colorScheme.error)
+                }
+                Text("Quota and charges depend on your account. A temporary server error may trigger one retry." +
+                    if (provider == "Gemini") " Google may use free-tier content to improve products. Avoid sensitive recordings." else "",
+                    style = MaterialTheme.typography.bodyMedium)
+            }
         }
-    }},confirmButton={Button(onClick={if(hasKey)onConfirm(provider,model,language,count) else onSettings()}){Text(if(hasKey)"Send & generate" else "Open settings")}},dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
+    }, confirmButton = {
+        Button(onClick = { if (hasKey) onConfirm(provider,model,language,count,spoken,vocabulary,only) else onSettings() }) {
+            Text(if (!hasKey) "Open settings" else if (only) "Send & transcribe" else "Send & generate")
+        }
+    }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+}
+
+@Composable private fun LanguageMenu(label: String, selected: String, options: List<String>, choose: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Text(label, style = MaterialTheme.typography.labelLarge)
+    Box {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            Text(selected, Modifier.weight(1f))
+            Icon(Icons.Outlined.KeyboardArrowDown, null)
+        }
+        DropdownMenu(expanded, { expanded = false }) {
+            options.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { choose(option); expanded = false }) }
+        }
+    }
 }
 
 @Composable private fun SettingsScreen(app: LectureMindApp,appearance: String,onAppearance:(String)->Unit) {
@@ -404,7 +584,20 @@ private fun statusLabel(status: String)=when(status){"ready"->"Ready to study";"
         item { Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow),shape=RoundedCornerShape(20.dp)) { Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
             Text("Choose your provider",style=MaterialTheme.typography.titleMedium)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(10.dp)){listOf("Gemini","OpenAI").forEach{p->FilterChip(selected=provider==p,onClick={if(!testing){provider=p;app.settings.provider=p;message=null}},label={Text(p)},leadingIcon=if(provider==p){{Icon(Icons.Outlined.Check,null,Modifier.size(16.dp))}}else null)}}
-            Text(if(provider=="OpenAI")"Use an OpenAI API key. A ChatGPT login is not an API key." else "Use an API key from Google AI Studio.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if(provider=="OpenAI")"Use an OpenAI API key. A ChatGPT login is not an API key." else "Gemini 3.5 Flash-Lite offers a free tier with limits. Use your own Google AI Studio key. Billing depends on your project. Google may use free-tier uploads to improve products.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if (provider == "Gemini") {
+                Text("Saved model · ${app.settings.model(provider)}", style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = {
+                    runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://aistudio.google.com/apikey"))) }
+                        .onFailure { isError = true; message = "Open aistudio.google.com/apikey in a browser." }
+                }) { Text("Get a Google AI Studio key") }
+                if (model != LectureLanguages.geminiDefault) OutlinedButton(enabled = !testing, onClick = {
+                    model = LectureLanguages.geminiDefault
+                    app.settings.setModel(provider,model)
+                    message = "Flash-Lite selected. Check your project quota in AI Studio."
+                    isError = false
+                }) { Text("Use Gemini 3.5 Flash-Lite") }
+            }
             OutlinedTextField(key,{key=it.take(512);message=null},Modifier.fillMaxWidth(),label={Text(if(hasKey)"Replace saved API key" else "$provider API key")},singleLine=true,visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),supportingText={Text(if(hasKey)"A key is saved and encrypted on this phone." else "Your key stays private. Paste it here on your phone.")})
             FlowRow(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 Button(enabled=key.isNotBlank() && !testing,onClick={runCatching{app.settings.saveKey(provider,key);key="";hasKey=true;isError=false;message="API key saved securely on this phone."}.onFailure{isError=true;message=it.message}}){Text("Save key")}
@@ -417,15 +610,17 @@ private fun statusLabel(status: String)=when(status){"ready"->"Ready to study";"
         } } }
         item { SectionLabel("STUDY PREFERENCES",Icons.Outlined.School) }
         item { Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow),shape=RoundedCornerShape(20.dp)){Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Text("Notes, reviewer and quiz language",style=MaterialTheme.typography.titleMedium)
-            FlowRow(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){LectureLanguages.outputOptions.forEach{l->FilterChip(selected=language==l,onClick={language=l;app.settings.language=l},label={Text(l)})}}
-            Text("Lecture languages: Ilonggo/Hiligaynon, Bisaya/Cebuano, Tagalog/Filipino and English. Mixed speech stays in its original language in the transcript. AI can mishear local words; use the audio to check unclear speech.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            LanguageMenu("Notes, reviewer and quiz language", language, LectureLanguages.outputOptions) {
+                language = it
+                app.settings.language = it
+            }
+            Text("Choose the spoken language and supply spelling hints before uploading. Check regional words against the audio and correct them in Transcript.", style = MaterialTheme.typography.bodyMedium)
             HorizontalDivider();Text("Appearance",style=MaterialTheme.typography.titleMedium)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf("System","Light","Dark").forEach{a->FilterChip(selected=appearance==a,onClick={app.settings.appearance=a;onAppearance(a)},label={Text(a)})}}
         }} }
         item { SectionLabel("ON THIS PHONE",Icons.Outlined.VerifiedUser) }
-        item { InfoCard("Audio storage: ${"%.1f".format(storage/1024.0/1024.0)} MB\nSpeech audio uses about 115 MB per hour. Delete individual lectures from their workspace to free space.\n\nRecordings and notes stay in app-private storage. AI receives content only when you choose Send & generate. Android cloud backup is disabled. Uninstalling removes your local library; export anything you want to keep.",Icons.Outlined.PhonelinkLock) }
-        item { Text("LectureMind 1.0.0\nMade for a clearer way to learn.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { InfoCard("Audio storage: ${"%.1f".format(storage/1024.0/1024.0)} MB\nSpeech audio uses about 115 MB per hour. Delete individual lectures from their workspace to free space.\n\nRecordings and notes stay in app-private storage. AI receives content only after you confirm the upload. Android cloud backup is disabled. Uninstalling removes your local library; export anything you want to keep.",Icons.Outlined.PhonelinkLock) }
+        item { Text("LectureMind ${com.lecturemind.app.BuildConfig.VERSION_NAME}\nMade for a clearer way to learn.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 @Composable private fun SectionLabel(text: String,icon: ImageVector) { Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){Icon(icon,null,Modifier.size(18.dp),tint=MaterialTheme.colorScheme.primary);Text(text,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)} }

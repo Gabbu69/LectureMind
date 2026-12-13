@@ -8,11 +8,13 @@ object TranscriptPipeline {
         parts: List<AudioPart>,
         beforePart: suspend (Int) -> Unit,
         transcribe: suspend (AudioPart) -> List<Speech>,
-        checkpoint: suspend (AudioPart, List<Speech>) -> Unit
+        checkpoint: suspend (AudioPart, List<Speech>) -> Unit,
+        onContext: (String) -> Unit = {}
     ): List<Speech> {
         val result=mutableListOf<Speech>()
         parts.forEachIndexed { index,part ->
             beforePart(index)
+            onContext(result.lastOrNull()?.text.orEmpty().takeLast(240))
             val segments=if(part.transcript.isNotBlank()) ContentCodec.speech(part.transcript) else transcribe(part).also { checkpoint(part,it) }
             result+=segments
         }

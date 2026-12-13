@@ -9,9 +9,10 @@ android {
     defaultConfig {
         applicationId 'com.lecturemind.app'
         minSdk 26
+        manifestPlaceholders = [appLabel: 'LectureMind']
         targetSdk 36
-        versionCode 1
-        versionName '1.0.0'
+        versionCode 2
+        versionName '1.1.0'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     signingConfigs {
@@ -24,7 +25,14 @@ android {
     }
     buildTypes {
         debug { signingConfig signingConfigs.personal }
-        release { minifyEnabled false; signingConfig signingConfigs.personal }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.personal
+            if (providers.gradleProperty('sideBySide').isPresent()) {
+                applicationIdSuffix '.study'
+                manifestPlaceholders = [appLabel: 'LectureMind Study']
+            }
+        }
     }
     buildFeatures { compose true; buildConfig true }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }

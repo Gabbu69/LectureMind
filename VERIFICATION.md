@@ -1,3 +1,13 @@
+# Verification · LectureMind Study 1.1.0
+
+13 December 2026 · Package `com.lecturemind.app.study` · Android 8.0+ · Target API 36
+
+- `testDebugUnitTest assembleRelease lintDebug -PsideBySide=true` succeeded using JDK 21 and Gradle 9.3.1. All 25 JVM tests passed (14 core and 11 study tests), including a two-hour WAV fixture with an interrupted transcription stub. Android lint reported 0 errors and 22 warnings for dependencies, storage, preferences and Kotlin extensions.
+- Tested mixed-language text preservation, independent language hints, quoted vocabulary, bounded previous-clip context, unreliable timestamps, quiet audio gain, source references, copy formatting, offline study and Gemini response fixtures.
+- Verified the non-debuggable APK signature, version code 2, manifest, ZIP integrity and absence of known embedded provider key patterns. Size 11,123,499 bytes. APK SHA-256 `8a6da6423ba480d9fbd60f07d552a79de4ea1ef30a167663951918160d672707`.
+- Signing certificate SHA-256 `7713953da880458d25a56ebf841de031c53f51541ed256842e28f849620ccfc1`. This separate install has its own data and credentials. Do not uninstall the original app to install this edition.
+- Still unverified for this version: physical device UI and microphone behavior, actual provider generation, and speech recognition accuracy for regional languages and code-switching. The historical device reports below apply only to 1.0.0.
+
 # Verification — LectureMind 1.0.0
 
 Review: **18 November 2026** · Package: **com.lecturemind.app** · Minimum API 26, target API 36
